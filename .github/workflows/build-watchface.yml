@@ -1,0 +1,240 @@
+name: Build G-Shock GA-2100 Stealth Tactical (Quartz + LCD Date + EL AOD)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download EasyFace & Official MiWatchLuaWatchfaces
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path easyface, dist, output, proj\app\lua, proj\images, proj\output, proj\AOD\images | Out-Null
+          $release = Invoke-RestMethod -Uri "https://api.github.com/repos/m0tral/EasyFace/releases/latest"
+          $asset = $release.assets | Where-Object { $_.name -match "EasyFace.*zip$" } | Select-Object -First 1
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile easyface.zip
+          Expand-Archive -Path easyface.zip -DestinationPath easyface -Force
+          git clone --depth 1 https://github.com/m0tral/MiWatchLuaWatchfaces.git s
+
+      - name: Build G-Shock GA-2100 Stealth (Golden Recipe)
+        shell: bash
+        run: |
+          python -m pip install -q pillow
+          mkdir -p proj/app/lua proj/images proj/output proj/AOD/images output dist
+
+          cat << 'PYEOF' > convert.py
+          import os, math, struct
+          from PIL import Image, ImageDraw, ImageFont
+
+          ref = open("s/MiBand8Pro/AnalogTime/app/lua/img_0001.bin", "rb").read()
+          hdr = struct.unpack("<I", ref[:4])[0]
+          cf = hdr & 0x1F
+          rw = (hdr >> 10) & 0x7FF
+          rh = (hdr >> 21) & 0x7FF
+          bpp = (len(ref) - 4) // (rw * rh)
+
+          def save_lvgl_bin(im, dst_bin, target_cf):
+              im = im.convert("RGBA")
+              w, h = im.size
+              header = struct.pack("<I", (target_cf & 0x1F) | (w << 10) | (h << 21))
+              px = im.load()
+              buf = bytearray(header)
+              if bpp == 3:
+                  for y in range(h):
+                      for x in range(w):
+                          r, g, b, a = px[x, y]
+                          v = ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3)
+                          buf.extend((v & 0xFF, (v >> 8) & 0xFF, a))
+              else:
+                  for y in range(h):
+                      for x in range(w):
+                          r, g, b, a = px[x, y]
+                          buf.extend((b, g, r, a))
+              open(dst_bin, "wb").write(buf)
+
+          def png_to_lvgl_bin(src_png, dst_bin, target_cf):
+              save_lvgl_bin(Image.open(src_png), dst_bin, target_cf)
+
+          png_to_lvgl_bin("images/dial_466.png",    "proj/app/lua/img_0001.bin",  cf)
+          png_to_lvgl_bin("images/hand_hour.png",   "proj/app/lua/arrHour.bin",   cf)
+          png_to_lvgl_bin("images/hand_minute.png", "proj/app/lua/arrMinute.bin", cf)
+          png_to_lvgl_bin("images/hand_second.png", "proj/app/lua/arrSecond.bin", cf)
+          for n in range(10):
+              png_to_lvgl_bin(f"images/d{n}.png", f"proj/app/lua/d{n}.bin", cf)
+          Image.open("images/preview.png").resize((464, 464), Image.Resampling.LANCZOS).save("proj/images/preview.png")
+
+          # --- Pure-Black G-Shock EL Backlight Illuminator AOD (DD/MM Malaysia) ---
+          def load_font(size, bold=False):
+              candidates = [
+                  r"C:\Windows\Fonts\consolab.ttf" if bold else r"C:\Windows\Fonts\consola.ttf",
+                  r"C:\Windows\Fonts\segoeuib.ttf" if bold else r"C:\Windows\Fonts\segoeuil.ttf",
+                  r"C:\Windows\Fonts\arialbd.ttf" if bold else r"C:\Windows\Fonts\arial.ttf",
+              ]
+              for p in candidates:
+                  if os.path.exists(p):
+                      return ImageFont.truetype(p, size)
+              return ImageFont.load_default()
+
+          S = 932
+          cx, cy = S // 2, S // 2
+          aod = Image.new("RGBA", (S, S), (0, 0, 0, 255))
+          d = ImageDraw.Draw(aod)
+          el_cyan = (88, 224, 186, 255)
+          el_dim  = (38, 92, 78, 255)
+          red     = (210, 38, 42, 255)
+
+          for i in range(60):
+              ang = math.radians(i * 6 - 90)
+              if i % 5 == 0:
+                  col = red if i == 0 else el_dim
+                  x0, y0 = cx + math.cos(ang) * 384, cy + math.sin(ang) * 384
+                  x1, y1 = cx + math.cos(ang) * 424, cy + math.sin(ang) * 424
+                  d.line([x0, y0, x1, y1], fill=col, width=10)
+              else:
+                  x0, y0 = cx + math.cos(ang) * 412, cy + math.sin(ang) * 412
+                  x1, y1 = cx + math.cos(ang) * 424, cy + math.sin(ang) * 424
+                  d.line([x0, y0, x1, y1], fill=(24, 52, 46, 255), width=3)
+
+          d.text((cx, 232), "G-SHOCK", font=load_font(28, bold=True), fill=el_cyan, anchor="mm")
+          d.text((cx, 268), "ILLUMINATOR", font=load_font(16, bold=True), fill=red, anchor="mm")
+
+          aod_466 = aod.resize((466, 466), Image.Resampling.LANCZOS)
+          aod_466.save("proj/AOD/images/aod_dial.png")
+          aod_466.resize((464, 464), Image.Resampling.LANCZOS).save("proj/AOD/images/preview.png")
+
+          f_big = load_font(82, bold=True)
+          for n in range(10):
+              im = Image.new("RGBA", (52, 88), (0, 0, 0, 0))
+              ImageDraw.Draw(im).text((26, 44), str(n), font=f_big, fill=el_cyan, anchor="mm")
+              im.save(f"proj/AOD/images/d_{n}.png")
+
+          colon = Image.new("RGBA", (18, 88), (0, 0, 0, 0))
+          dc = ImageDraw.Draw(colon)
+          dc.rectangle([5, 24, 13, 32], fill=red)
+          dc.rectangle([5, 56, 13, 64], fill=red)
+          colon.save("proj/AOD/images/colon.png")
+
+          f_sm = load_font(28, bold=True)
+          for n in range(10):
+              im = Image.new("RGBA", (22, 34), (0, 0, 0, 0))
+              ImageDraw.Draw(im).text((11, 17), str(n), font=f_sm, fill=(104, 198, 172, 255), anchor="mm")
+              im.save(f"proj/AOD/images/s_{n}.png")
+
+          slash = Image.new("RGBA", (14, 34), (0, 0, 0, 0))
+          ImageDraw.Draw(slash).line([10, 8, 4, 26], fill=red, width=2)
+          slash.save("proj/AOD/images/slash.png")
+
+          big_list = "|".join([f"d_{i}.png" for i in range(10)] + ["d_0.png"])
+          sm_list  = "|".join([f"s_{i}.png" for i in range(10)] + ["s_0.png"])
+
+          aod_fprj = f"""<?xml version="1.0" encoding="utf-16" ?>
+          <FaceProject DeviceType="462">
+              <Screen Title="AOD" Bitmap="preview.png">
+                  <Widget Shape="30" Name="image_bg" X="0" Y="0" Width="466" Height="466" Alpha="255" Visible_Src="0" Bitmap="aod_dial.png" />
+                  <Widget Shape="32" Name="hour" X="120" Y="184" Width="104" Height="88" Alpha="255" Digits="2" Alignment="1" Spacing="0" Blanking="0" Visible_Src="0" Value_Src="811" BitmapList="{big_list}" />
+                  <Widget Shape="30" Name="colon" X="224" Y="184" Width="18" Height="88" Alpha="255" Visible_Src="0" Bitmap="colon.png" />
+                  <Widget Shape="32" Name="minute" X="242" Y="184" Width="104" Height="88" Alpha="255" Digits="2" Alignment="1" Spacing="0" Blanking="0" Visible_Src="0" Value_Src="1011" BitmapList="{big_list}" />
+                  <Widget Shape="32" Name="day" X="182" Y="298" Width="44" Height="34" Alpha="255" Digits="2" Alignment="1" Spacing="0" Blanking="0" Visible_Src="0" Value_Src="1812" BitmapList="{sm_list}" />
+                  <Widget Shape="30" Name="slash" X="226" Y="298" Width="14" Height="34" Alpha="255" Visible_Src="0" Bitmap="slash.png" />
+                  <Widget Shape="32" Name="month" X="240" Y="298" Width="44" Height="34" Alpha="255" Digits="2" Alignment="1" Spacing="0" Blanking="0" Visible_Src="0" Value_Src="1012" BitmapList="{sm_list}" />
+              </Screen>
+          </FaceProject>
+          """
+          open("proj/AOD/AOD.fprj", "w", encoding="utf-16").write(aod_fprj)
+
+          root_lua = open("s/MiBand8Pro/AnalogTime/app/lua/root.lua", "r", encoding="utf-8").read()
+          image_lua = open("s/MiBand8Pro/AnalogTime/app/lua/image.lua", "r", encoding="utf-8").read()
+
+          body_lua = """
+          local function entry()
+              local root = createRoot()
+              local W = lvgl.HOR_RES()
+              local H = lvgl.VER_RES()
+              local CX = math.floor(W / 2)
+              local CY = math.floor(H / 2)
+
+              local watchface = {}
+              watchface.background = Image(root, "img_0001.bin", { CX - 233, CY - 233 })
+
+              -- Live Digital Inverted LCD Date Sprites (tens & ones inside bottom-right window)
+              local dTens = Image(root, "d0.bin", { CX + 64, CY + 44 })
+              local dOnes = Image(root, "d1.bin", { CX + 88, CY + 44 })
+
+              -- Analog Hands on top
+              watchface.timeHour   = HandImage(root, "arrHour.bin",   { CX, CY })
+              watchface.timeMinute = HandImage(root, "arrMinute.bin", { CX, CY })
+              watchface.timeSecond = HandImage(root, "arrSecond.bin", { CX, CY })
+
+              local lastHour = 0
+              local lastMin  = 0
+              local lastDay  = -1
+
+              dataman.subscribe("timeHour", watchface.timeHour.widget, function(obj, value)
+                  lastHour = (value // 0x100) % 12
+                  obj:set { angle = (lastHour * 300) + (lastMin * 5) }
+              end)
+
+              dataman.subscribe("timeMinute", watchface.timeMinute.widget, function(obj, value)
+                  lastMin = value // 0x100
+                  obj:set { angle = 3600 // 60 * lastMin }
+                  watchface.timeHour.widget:set { angle = (lastHour * 300) + (lastMin * 5) }
+              end)
+
+              -- Authentic G-Shock Quartz 1 Hz crisp tick
+              dataman.subscribe("timeSecond", watchface.timeSecond.widget, function(obj, value)
+                  local s = (value // 0x100) % 60
+                  obj:set { angle = 3600 // 60 * s }
+              end)
+
+              pcall(function()
+                  dataman.subscribe("dateDay", dOnes.widget, function(obj, value)
+                      local day = value // 0x100
+                      if day < 1 or day > 31 then day = value % 100 end
+                      if day >= 1 and day <= 31 and day ~= lastDay then
+                          lastDay = day
+                          local t = math.floor(day / 10)
+                          local o = day % 10
+                          dTens.widget:set { src = SCRIPT_PATH .. "d" .. t .. ".bin" }
+                          dOnes.widget:set { src = SCRIPT_PATH .. "d" .. o .. ".bin" }
+                      end
+                  end)
+              end)
+          end
+
+          entry()
+          """
+
+          combined = 'local lvgl = require("lvgl")\nlocal dataman = require("dataman")\n' + root_lua + "\n" + image_lua + "\n" + body_lua
+          open("proj/app/lua/main.lua", "w", encoding="utf-8").write(combined)
+
+          fprj = """<?xml version="1.0" encoding="utf-8" ?>
+          <FaceProject DeviceType="462">
+              <Screen Title="G-Shock Tactical GA2100" Bitmap="preview.png">
+                  <Widget Shape="34" Name="app_lua%2Fmain.lua" X="0" Y="0" Width="466" Height="466" Alpha="0" />
+              </Screen>
+          </FaceProject>
+          """
+          open("proj/gshock_ga2100.fprj", "w", encoding="utf-8").write(fprj)
+          PYEOF
+          python convert.py
+
+      - name: Compile .face
+        shell: pwsh
+        run: |
+          $compiler = Get-ChildItem -Path easyface -Recurse -Include "Compiler.exe","compile.exe" | Select-Object -First 1
+          & $compiler.FullName -b (Resolve-Path "proj\gshock_ga2100.fprj").Path output "GShock_GA2100_Stealth.face" 940400001
+          Get-ChildItem -Path "output","proj\output" -Include "*.face","*.bin" -Recurse -ErrorAction SilentlyContinue | Copy-Item -Destination dist -Force
+          Write-Host "=== Files in dist ==="
+          Get-ChildItem -Path dist
+
+      - name: Upload G-Shock GA-2100 Stealth
+        uses: actions/upload-artifact@v4
+        with:
+          name: GShock_GA2100_Stealth
+          path: dist/
